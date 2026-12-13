@@ -1,6 +1,6 @@
 /* دفتر الاشتراكات — service worker: يخلي التطبيق يفتح بدون إنترنت */
 var CACHE = 'subs-ledger-v1';
-var ASSETS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
+var ASSETS = ['./', './index.html', './manifest.json', './4-icon-192.png', './5-icon-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){ return c.addAll(ASSETS); }).then(function(){ return self.skipWaiting(); }));
 });
