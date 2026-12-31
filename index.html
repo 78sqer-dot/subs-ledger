@@ -1143,6 +1143,9 @@ function viewSettings(){
       '<span class="set-txt"><span class="t">تصدير نسخة</span><span class="s">'+(state.lastBackup? 'آخر نسخة: '+esc(fmtDate(state.lastBackup)) : 'ما عملت نسخة بعد')+'</span></span>'+
       '<button class="btn sm" data-act="export">تصدير</button></div>'+
     '<div class="set-row"><span class="set-ico">'+ic('save')+'</span>'+
+      '<span class="set-txt"><span class="t">نسخة مشفّرة بكلمة مرور</span><span class="s">AES-GCM · إذا نسيت كلمة المرور ما بتنفتح النسخة</span></span>'+
+      '<button class="btn sm" data-act="export-encrypted">تشفير</button></div>'+
+    '<div class="set-row"><span class="set-ico">'+ic('save')+'</span>'+
       '<span class="set-txt"><span class="t">نسخة يومية تلقائية</span><span class="s">'+(function(){
         var l=backupsList();
         return l.length? ('آخر نسخة: '+esc(fmtDate(l[0].date))+' · '+(l.length===1? 'نسخة وحدة محفوظة' : fmtNum(l.length)+' نسخ محفوظة')) : 'بتصير أول ما تفتح التطبيق';
@@ -1929,11 +1932,60 @@ function exportBackup(){
   state.lastBackup=todayISO(); saveState(); render();
   toast('انزلت النسخة الاحتياطية');
 }
+
+/* ================= encrypted backup (WebCrypto) ================= */
+function b64encode(buf){ var b=new Uint8Array(buf), out=''; for(var i=0;i<b.length;i+=8192){ out+=String.fromCharCode.apply(null,b.subarray(i,i+8192)); } return btoa(out); }
+function b64decode(txt){ var bin=atob(txt), b=new Uint8Array(bin.length); for(var i=0;i<bin.length;i++) b[i]=bin.charCodeAt(i); return b; }
+function backupKey(password, salt){
+  return crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveKey']).then(function(base){
+    return crypto.subtle.deriveKey({name:'PBKDF2',salt:salt,iterations:210000,hash:'SHA-256'}, base, {name:'AES-GCM',length:256}, false, ['encrypt','decrypt']);
+  });
+}
+function passwordSheet(title, hint, onSave){
+  openSheet(sheetHead(title)+
+    '<div class="field"><label>كلمة المرور</label><input class="input" id="pwd-input" type="password" autocomplete="new-password" placeholder="8 أحرف على الأقل"></div>'+
+    '<p style="font-size:var(--fs-13);color:var(--ink-2);line-height:1.75">'+esc(hint)+'</p>'+
+    '<div class="sheet-actions"><button class="btn" data-act="close-sheet">إلغاء</button><button class="btn primary" id="pwd-save">متابعة</button></div>');
+  var inp=document.getElementById('pwd-input');
+  setTimeout(function(){ inp.focus(); },120);
+  function go(){ var v=inp.value; if(v.length<8){ toast('كلمة المرور لازم تكون 8 أحرف على الأقل'); inp.focus(); return; } closeSheet(); onSave(v); }
+  document.getElementById('pwd-save').addEventListener('click',go);
+  inp.addEventListener('keydown',function(e){ if(e.key==='Enter') go(); });
+}
+function exportEncryptedBackup(){
+  if(!window.crypto || !crypto.subtle){ toast('التشفير غير متاح بهذا المتصفح'); return; }
+  passwordSheet('نسخة مشفّرة','احفظ كلمة المرور بمكان آمن. بدونها ما في طريقة لاسترجاع هذه النسخة.',function(password){
+    var data={app:'subs-ledger',version:2,exportedAt:todayISO(),currency:state.currency,types:state.types,subs:state.subs,pays:state.pays};
+    var salt=crypto.getRandomValues(new Uint8Array(16));
+    var iv=crypto.getRandomValues(new Uint8Array(12));
+    backupKey(password,salt).then(function(key){
+      return crypto.subtle.encrypt({name:'AES-GCM',iv:iv},key,new TextEncoder().encode(JSON.stringify(data)));
+    }).then(function(cipher){
+      var out={app:'subs-ledger',encrypted:true,version:3,exportedAt:todayISO(),kdf:'PBKDF2-SHA-256',iterations:210000,cipher:'AES-256-GCM',salt:b64encode(salt),iv:b64encode(iv),data:b64encode(cipher)};
+      downloadBlob(new Blob([JSON.stringify(out,null,2)],{type:'application/json'}),'دفتر-الاشتراكات-مشفر-'+todayISO()+'.json');
+      state.lastBackup=todayISO(); saveState(); render(); toast('انزلت النسخة المشفّرة');
+    }).catch(function(){ toast('تعذّر تشفير النسخة'); });
+  });
+}
+function decryptBackup(data, done){
+  passwordSheet('فتح النسخة المشفّرة','دخّل كلمة المرور التي استعملتها عند تصدير هذه النسخة.',function(password){
+    backupKey(password,b64decode(data.salt)).then(function(key){
+      return crypto.subtle.decrypt({name:'AES-GCM',iv:b64decode(data.iv)},key,b64decode(data.data));
+    }).then(function(plain){ done(JSON.parse(new TextDecoder().decode(plain))); })
+      .catch(function(){ toast('كلمة المرور غلط أو الملف تالف'); });
+  });
+}
 function importBackup(file){
   var r=new FileReader();
   r.onload=function(){
     var data;
     try{ data=JSON.parse(String(r.result)); }catch(e){ toast('الملف مو نسخة صالحة'); return; }
+    if(data && data.app==='subs-ledger' && data.encrypted){ decryptBackup(data,function(plain){ applyImportedBackup(plain); }); return; }
+    applyImportedBackup(data);
+  };
+  r.readAsText(file);
+}
+function applyImportedBackup(data){
     if(!data || !Array.isArray(data.subs)){ toast('الملف مو نسخة دفتر اشتراكات'); return; }
     state = normalizeState({
       currency:data.currency||state.currency,
@@ -1942,8 +1994,6 @@ function importBackup(file){
     });
     saveState(); ui.view='subs'; location.hash='#/subs'; render();
     toast('انرجعت البيانات: '+state.subs.length+' مشترك');
-  };
-  r.readAsText(file);
 }
 function toggleTheme(){
   var cur=document.documentElement.getAttribute('data-theme');
@@ -2009,6 +2059,7 @@ document.addEventListener('click', function(e){
     case 'receipt-png': saveReceiptPNG(id); break;
     case 'receipt-pdf': saveReceiptPDF(id); break;
     case 'export': exportBackup(); break;
+    case 'export-encrypted': exportEncryptedBackup(); break;
     case 'import': { var fi=document.getElementById('fileInput'); if(fi) fi.click(); break; }
     case 'wipe': confirmSheet('مسح كل البيانات','رح ينمسح كل شي: المشتركين، الدفعات، والأنواع. ما في تراجع — صدّر نسخة أول إذا بدك تحتفظ بالبيانات.','امسح كل شي',function(){
         state=blankState(); saveState(); ui.view='subs'; location.hash='#/subs'; render(); toast('انمسح كل شي');
@@ -2112,9 +2163,16 @@ function boot(){
     try{ backupDaily(); }catch(e){}
     render();
     if(!storageOk) toast('الحفظ ممنوع بهذا المتصفح — صدّر نسخة قبل ما تسكّر');
+    else if(state.subs && state.subs.length && (!state.lastBackup || (Date.now()-new Date(state.lastBackup+'T00:00:00').getTime())>14*86400000)) toast('مرق وقت على آخر نسخة خارجية — صدّر نسخة من الإعدادات');
   }, 260);
   if('serviceWorker' in navigator){
-    try{ navigator.serviceWorker.register('./sw.js').catch(function(){}); }catch(e){}
+    try{
+      var hadController = !!navigator.serviceWorker.controller;
+      navigator.serviceWorker.register('./sw.js').then(function(reg){ reg.update&&reg.update(); }).catch(function(){});
+      navigator.serviceWorker.addEventListener('controllerchange',function(){
+        if(hadController) toast('في نسخة أحدث من التطبيق',function(){ location.reload(); });
+      });
+    }catch(e){}
   }
 }
 

@@ -1,6 +1,6 @@
 /* دفتر الاشتراكات — service worker: يخلي التطبيق يفتح بدون إنترنت */
-var CACHE = 'subs-ledger-v2';
-var ASSETS = ['./', './index.html', './manifest.json'];
+var CACHE = 'subs-ledger-v3';
+var ASSETS = ['./', './index.html', './manifest.json', './4-icon-192.png', './5-icon-512.png'];
 self.addEventListener('install', function(e){
   e.waitUntil(caches.open(CACHE).then(function(c){ return c.addAll(ASSETS); }).then(function(){ return self.skipWaiting(); }));
 });
@@ -14,7 +14,7 @@ self.addEventListener('fetch', function(e){
   e.respondWith(
     fetch(e.request).then(function(res){
       var copy = res.clone();
-      caches.open(CACHE).then(function(c){ c.put(e.request, copy); });
+      if(res.ok && new URL(e.request.url).origin===self.location.origin){ caches.open(CACHE).then(function(c){ c.put(e.request, copy); }); }
       return res;
     }).catch(function(){
       return caches.match(e.request).then(function(m){ return m || caches.match('./index.html'); });
